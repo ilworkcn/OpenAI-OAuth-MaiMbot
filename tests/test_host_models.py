@@ -19,7 +19,8 @@ def configuration():
             "models": [{"name": "old", "api_provider": "ChatGPT-OAuth", "model_identifier": "other"}],
             "model_task_config": {"replyer": {"model_list": ["old"], "temperature": 0.7, "hard_timeout": 80},
                                   "planner": {"model_list": ["old"]}, "embedding": {"model_list": ["embed"]},
-                                  "voice": {"model_list": ["voice"]}, "web_search": {"model_list": ["search"]}},
+                                  "voice": {"model_list": ["voice"]}, "tts": {"model_list": ["speech"]},
+                                  "web_search": {"model_list": ["search"]}},
             "_shared_catalog": {"revision": "r1"}, "_warnings": []}
 
 
@@ -43,8 +44,10 @@ def test_add_update_and_assign_keep_existing_settings():
     assert config["model_task_config"]["replyer"] == {"model_list": [name], "temperature": .7, "hard_timeout": 80}
     assert config["model_task_config"]["planner"] == before["model_task_config"]["planner"]
     assert {t["id"] for t in catalog(config)["tasks"]} == {"replyer", "planner"}
-    with pytest.raises(PluginError):
-        assign_tasks(config, name, ["embedding"])
+    for task in ("embedding", "tts"):
+        with pytest.raises(PluginError):
+            assign_tasks(config, name, [task])
+    assert config["model_task_config"]["tts"] == before["model_task_config"]["tts"]
     with pytest.raises(PluginError):
         assign_tasks(config, "missing", ["replyer"])
     add_model(config, "test-model", "", 240)

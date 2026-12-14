@@ -16,7 +16,7 @@ except ImportError:
 
 EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 TASK_LABELS = {"replyer": "聊天回复", "planner": "行为规划", "utils": "辅助处理", "utils_small": "轻量辅助", "fast_model": "快速处理", "vlm": "图片理解", "memory": "记忆整理", "learner": "学习", "emoji": "表情理解"}
-EXCLUDED_TASKS = {"embedding", "image_embedding", "voice", "web_search", "rerank"}
+EXCLUDED_TASKS = {"embedding", "image_embedding", "voice", "tts", "web_search", "rerank"}
 
 
 def reasoning_params(effort):
