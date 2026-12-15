@@ -7,8 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import httpx
 import pytest
-from conftest import ACCESS, CLIENT_ID, save_account
+from conftest import ACCESS, CLIENT_ID, request_body, save_account
 from chatgpt_maibot.errors import PluginError
 from plugin import OAuthPlugin
 
@@ -197,3 +198,37 @@ async def test_delete_failed_account_keeps_current_account_and_models(plugin, en
     await plugin.account("delete", CLIENT_ID)
     assert env.store.read()["active_client_id"] is None
     assert not env.store.read()["accounts"]
+
+
+async def test_offline_refresh_and_recovery(plugin, env, monkeypatch):
+    original = await save_account(env, expires_at=0)
+    request = env.client.request
+    started = asyncio.Event()
+    disconnected = asyncio.Event()
+    attempts = 0
+
+    async def offline(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        started.set()
+        await disconnected.wait()
+        raise httpx.ConnectTimeout("offline")
+
+    monkeypatch.setattr(env.client, "request", offline)
+    calls = [asyncio.create_task(plugin.handle_llm_provider("response", request_body())) for _ in range(5)]
+    calls.append(asyncio.create_task(plugin.list_models()))
+    await asyncio.wait_for(started.wait(), 1)
+    try:
+        state = await asyncio.wait_for(plugin.status(), 0.5)
+        assert state["accounts"]["accounts"][0]["connected"]
+    finally:
+        disconnected.set()
+        results = await asyncio.gather(*calls, return_exceptions=True)
+    assert attempts == 1
+    assert all(isinstance(result, PluginError) for result in results)
+    assert env.store.account() == original
+
+    monkeypatch.setattr(env.client, "request", request)
+    assert (await plugin.list_models())["models"][0]["slug"] == "test-model"
+    assert (await plugin.handle_llm_provider("response", request_body()))["content"]
+    assert env.state.refresh_count == 1

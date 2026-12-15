@@ -67,6 +67,7 @@ class OpenAIPlanAuth:
         self, store: CredentialStore, client: httpx.AsyncClient, timeout_seconds: int = 300
     ):
         self.store, self.client, self.timeout_seconds = store, client, timeout_seconds
+        self._refresh_failed_at: dict[str, int] = {}
         self._login_lock = asyncio.Lock()
         self._login_task: asyncio.Task | None = None
         self._server: asyncio.Server | None = None
@@ -402,7 +403,7 @@ class OpenAIPlanAuth:
     async def session(
         self, *, client_id: str | None = None, rejected_token: str | None = None
     ) -> AccessSession:
-        # 刷新令牌和写入新凭据作为一次账号更新处理。
+        queued_at = time.perf_counter_ns()
         async with self.store.locked():
             account = self.store.account(client_id)
             if not account.get("access_token"):
@@ -415,6 +416,10 @@ class OpenAIPlanAuth:
             refresh = time.time() >= float(account.get("expires_at", 0)) - 60
             refresh |= rejected_token is not None and account["access_token"] == rejected_token
             if refresh:
+                # 同一轮排队的请求共用失败结果，后来的请求可以立即重试。
+                key = account["client_id"]
+                if queued_at < self._refresh_failed_at.get(key, 0):
+                    raise PluginError("本轮账号刷新失败，请重试。")
                 if not account.get("refresh_token"):
                     raise PluginError("缺少 refresh token，需要重新授权。")
                 try:
@@ -428,38 +433,40 @@ class OpenAIPlanAuth:
                             "resource": RESOURCE,
                         },
                     )
-                except OpenAIError as exc:
-                    if exc.code in TERMINAL_REFRESH_ERRORS:
+                    if "id_token" in fresh:
+                        claims = await self._verify_identity(fresh["id_token"], account["client_id"])
+                        if claims["sub"] != account.get("subject"):
+                            raise PluginError("刷新返回了其他身份，请重新授权。")
+                    account.update(self._token_fields(fresh, account))
+                except PluginError as exc:
+                    self._refresh_failed_at[key] = time.perf_counter_ns()
+                    if isinstance(exc, OpenAIError) and exc.code in TERMINAL_REFRESH_ERRORS:
                         self.store.clear_tokens(account["client_id"])
                     raise
-                if "id_token" in fresh:
-                    claims = await self._verify_identity(fresh["id_token"], account["client_id"])
-                    if claims["sub"] != account.get("subject"):
-                        raise PluginError("刷新返回了其他身份，请重新授权。")
-                account.update(self._token_fields(fresh, account))
+                self._refresh_failed_at.pop(key, None)
                 self.store.save(account)
                 if not plan_enabled(account):
                     raise PluginError("刷新后的 grant 不再包含方案调用权限。")
             return AccessSession(account["client_id"], account["access_token"])
 
     async def accounts(self) -> dict[str, Any]:
-        async with self.store.locked():
-            data = self.store.read()
-            return {
-                "active_client_id": data.get("active_client_id"),
-                "accounts": [
-                    {
-                        "client_id": key,
-                        "name": value.get("name", ""),
-                        "email": value.get("email", ""),
-                        "connected": bool(value.get("access_token")),
-                        "usage_paused": value.get("usage_paused", False),
-                        "plan_enabled": plan_enabled(value),
-                        "expires_at": value.get("expires_at"),
-                    }
-                    for key, value in data["accounts"].items()
-                ],
-            }
+        # 凭据文件通过原子替换保存，状态页直接读取最近一次保存的内容。
+        data = self.store.read()
+        return {
+            "active_client_id": data.get("active_client_id"),
+            "accounts": [
+                {
+                    "client_id": key,
+                    "name": value.get("name", ""),
+                    "email": value.get("email", ""),
+                    "connected": bool(value.get("access_token")),
+                    "usage_paused": value.get("usage_paused", False),
+                    "plan_enabled": plan_enabled(value),
+                    "expires_at": value.get("expires_at"),
+                }
+                for key, value in data["accounts"].items()
+            ],
+        }
 
     async def switch(self, client_id: str) -> None:
         async with self.store.locked():

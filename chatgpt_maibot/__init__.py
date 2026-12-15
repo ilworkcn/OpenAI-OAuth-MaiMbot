@@ -1,5 +1,5 @@
 """ChatGPT 账号授权与 MaiBot 模型适配。"""
 
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 CLIENT_TYPE = "openai_oauth_maimbot"
 APP_NAME = "OpenAI-OAuth-MaiMbot"

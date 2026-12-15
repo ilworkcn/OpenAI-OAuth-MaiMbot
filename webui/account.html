@@ -245,6 +245,7 @@
           <div class="buttons">
             <button class="primary" id="login">Continue with ChatGPT</button
             ><button id="new">添加另一个账号</button>
+            <button id="retry-status" hidden>重新读取账号</button>
           </div>
           <div id="pending" hidden>
             <ol class="steps">
@@ -489,7 +490,15 @@
         return row;
       }
       async function refresh() {
-        state = await maibot.query("status");
+        try {
+          state = await maibot.query("status");
+        } catch (e) {
+          $("connection").textContent = "读取失败";
+          $("login-message").textContent = "暂时读不到账号状态，请重新读取。";
+          $("retry-status").hidden = false;
+          throw e;
+        }
+        $("retry-status").hidden = true;
         const accounts = state.accounts.accounts;
         const active = accounts.find(
           (a) => a.client_id === state.accounts.active_client_id,
@@ -664,6 +673,7 @@
         }
         say(await copyField("example-text") ? "配置已复制。" : "配置已选中，按 Ctrl+C 复制。");
       };
+      $("retry-status").onclick = () => refresh().then(() => say("")).catch((e) => say(e.message));
       await refresh().catch((e) => say(e.message));
       setInterval(renderTime, 1000);
       let polling = false;
